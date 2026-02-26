@@ -125,6 +125,30 @@ def test_different_hash_extra_have : Test := do
         sorrys := #[{ sorryPos := 62, state := "n : Nat\nh : 1 = 1\n⊢ n + 0 = n", hash := .some "6845054299218473680" }] },
     ] } : Protocol.FrontendLoadSketchResult)
 
+/-- Test that when code has a compilation error (referencing a non-existent constant),
+`frontend.process` misleadingly returns "Coupling is not allowed in drafting",
+while `load_sketch` correctly returns the actual compilation error. -/
+def test_compilation_error_not_coupling : Test := do
+  -- Nat.nonExistentFunc doesn't exist — this is a genuine compilation error
+  let file := "theorem foo : Nat.nonExistentFunc 0 = 0 := by sorry"
+  -- frontend.process with sorrys: true gives a misleading coupling error
+  step "frontend.process"
+    (Lean.Json.mkObj [("file", file), ("sorrys", true),
+      ("readHeader", false), ("inheritEnv", false), ("newConstants", false),
+      ("typeErrorsAsGoals", false)])
+    (Lean.Json.mkObj [("error", "exception"), ("desc", "Coupling is not allowed in drafting")])
+  -- load_sketch correctly returns the real compilation error
+  step "frontend.load_sketch"
+    ({ file } : Protocol.FrontendLoadSketch)
+    ({ errors := .some #[
+      {
+        data := "unknown constant 'Nat.nonExistentFunc'",
+        severity := "error",
+        line := .some 1,
+        column := .some 14,
+      },
+    ] } : Protocol.FrontendLoadSketchResult)
+
 def runTestSuite (env : Lean.Environment) (steps : Test): IO LSpec.TestSeq := do
   let coreContext ← createCoreContext #[]
   let mainM : MainM LSpec.TestSeq := runTest steps
@@ -139,6 +163,7 @@ def suite (env : Lean.Environment) : List (String × IO LSpec.TestSeq) :=
     ("load_sketch same hash sorrys", test_same_hash_sorrys),
     ("load_sketch same hash different context", test_same_hash_different_context),
     ("load_sketch different hash extra have", test_different_hash_extra_have),
+    ("load_sketch compilation error not coupling", test_compilation_error_not_coupling),
   ]
   tests.map (fun (name, test) => (name, runTestSuite env test))
 
