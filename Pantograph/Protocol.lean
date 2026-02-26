@@ -425,6 +425,34 @@ structure FrontendRefactorResult where
   file : String
   deriving Lean.ToJson
 
+/-- Compiles Lean source, extracts sorrys with deep hashes in one shot -/
+structure FrontendLoadSketch where
+  file : String  -- Lean source code (imports already stripped)
+  deriving Lean.FromJson
+
+structure SketchError where
+  data : String
+  severity : String
+  line : Option Nat := .none
+  column : Option Nat := .none
+  deriving Lean.ToJson, Lean.FromJson
+
+structure SketchSorry where
+  sorryPos : Nat          -- UTF-8 codepoint offset within unit code
+  state : String          -- Pretty-printed goal state
+  hash : Option String := .none  -- SHA256 hex string, null on failure
+  deriving Lean.ToJson, Lean.FromJson
+
+structure SketchUnit where
+  code : String
+  sorrys : Array SketchSorry := #[]
+  deriving Lean.ToJson, Lean.FromJson
+
+structure FrontendLoadSketchResult where
+  units : Option (Array SketchUnit) := .none
+  errors : Option (Array SketchError) := .none
+  deriving Lean.ToJson, Lean.FromJson
+
 abbrev FallibleT := ExceptT InteractionError
 
 abbrev throw {m : Type v → Type w} [MonadExceptOf InteractionError m] {α : Type v} (e : InteractionError) : m α :=

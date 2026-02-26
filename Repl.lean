@@ -264,6 +264,62 @@ def frontend_process (args: Protocol.FrontendProcess): EMainM Protocol.FrontendP
     }
   return { units }
 
+def frontend_load_sketch (args: Protocol.FrontendLoadSketch): EMainM Protocol.FrontendLoadSketchResult := do
+  let file := args.file
+  let fileName := "<anonymous>"
+  let env ← getEnv
+  let (context, state) ← do Frontend.createContextStateFromFile file fileName (.some env) {}
+  let frontendM: Frontend.FrontendM (List CompilationUnit) :=
+    Frontend.mapCompilationSteps λ step => do
+    let boundary := (step.src.startPos.byteIdx, step.src.stopPos.byteIdx)
+    let sorrys ← Frontend.collectSorrys step
+    let messages ← step.msgs.toArray.mapM (·.serialize)
+    return {
+      env := step.before,
+      boundary,
+      invocations := [],
+      sorrys,
+      messages,
+      newConstants := .empty
+    }
+  let cancelTk? ← match (← get).options.timeout with
+    | 0 => pure .none
+    | timeout => .some <$> spawnCancelToken (timeout := .ofBitVec timeout)
+  let (li, _) ← frontendM.run { cancelTk? } |>.run context |>.run state
+  -- Check for any error-severity messages across all units
+  let allErrors := li.foldl (init := #[]) λ acc unit =>
+    acc ++ unit.messages.filter (·.severity == .error)
+  if !allErrors.isEmpty then
+    let errors := allErrors.map λ msg => ({
+      data := msg.data,
+      severity := "error",
+      line := .some msg.pos.line,
+      column := .some msg.pos.column,
+    } : Protocol.SketchError)
+    return { errors := .some errors }
+  -- Success path: extract sorry information from each unit
+  let units ← li.mapM λ step => withEnv step.env do
+    let unitStart := step.boundary.1
+    let unitEnd := step.boundary.2
+    let code := file.extract ⟨unitStart⟩ ⟨unitEnd⟩
+    if step.sorrys.isEmpty then
+      return { code, sorrys := #[] : Protocol.SketchUnit }
+    let { state, srcBoundaries } ← liftMetaM do
+      Frontend.sorrysToGoalState step.sorrys
+    let goalStrs ← liftMetaM do
+      state.restoreMetaM
+      state.goals.toArray.mapM λ goal => do
+        let ppGoal ← Meta.ppGoal goal
+        pure $ toString ppGoal
+    let srcBoundaries := srcBoundaries.toArray.map (λ (b, _) => b.byteIdx)
+    let sorrys ← goalStrs.zip srcBoundaries |>.mapM λ (goalStr, sorryByte) => do
+      -- Convert byte offset to codepoint offset within the unit code
+      let relByte := sorryByte - unitStart
+      let sorryPos := (code.extract 0 ⟨relByte⟩).length
+      return { sorryPos, state := goalStr, hash := .none : Protocol.SketchSorry }
+    return { code, sorrys : Protocol.SketchUnit }
+  return { units := .some units.toArray }
+
 end Frontend
 
 /-- Main loop command of the REPL -/
@@ -305,6 +361,7 @@ def execute (command: Protocol.Command): MainM Json := do
   | "goal.load"     => run goal_load
   | "frontend.process" => run frontend_process
   | "frontend.refactor" => run frontend_refactor
+  | "frontend.load_sketch" => run frontend_load_sketch
   | cmd =>
     let error: Protocol.InteractionError :=
       errorCommand s!"Unknown command {cmd}"

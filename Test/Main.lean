@@ -51,6 +51,7 @@ def main (args: List String) := do
     ("Environment", Environment.suite),
     ("Frontend/Collect", Frontend.Collect.suite),
     ("Frontend/Refactor", Frontend.Refactor.suite),
+    ("Frontend/LoadSketch", Frontend.LoadSketch.suite),
     ("Integration", Integration.suite),
     ("Library", Library.suite),
     ("Metavar", Metavar.suite),
