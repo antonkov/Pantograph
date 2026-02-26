@@ -51,6 +51,7 @@ def test_sorry : Test := do
       sorrys := #[{
         sorryPos := 40,
         state := "n : Nat\n⊢ n + 0 = n",
+        hash := .some "8706917968646577540",
       }],
     }] } : Protocol.FrontendLoadSketchResult)
   checkTrue "sorry at pos 40" ((file.drop 40).startsWith "sorry")
@@ -72,12 +73,57 @@ def test_multiple_sorrys : Test := do
     ({ units := .some #[{
       code := file,
       sorrys := #[
-        { sorryPos := 50, state := "p q : Prop\n⊢ p" },
-        { sorryPos := 61, state := "p q : Prop\n⊢ q" },
+        { sorryPos := 50, state := "p q : Prop\n⊢ p", hash := .some "14989664986857665176" },
+        { sorryPos := 61, state := "p q : Prop\n⊢ q", hash := .some "9565438305214937880" },
       ],
     }] } : Protocol.FrontendLoadSketchResult)
   checkTrue "sorry at pos 50" ((file.drop 50).startsWith "sorry")
   checkTrue "sorry at pos 61" ((file.drop 61).startsWith "sorry")
+
+/-- Test that two sorrys with the same goal produce the same hash -/
+def test_same_hash_sorrys : Test := do
+  let file := "theorem foo (p : Prop) : p ∧ p := And.intro (by sorry) (by sorry)"
+  step "frontend.load_sketch"
+    ({ file } : Protocol.FrontendLoadSketch)
+    ({ units := .some #[{
+      code := file,
+      sorrys := #[
+        { sorryPos := 48, state := "p : Prop\n⊢ p", hash := .some "17050012275340327640" },
+        { sorryPos := 59, state := "p : Prop\n⊢ p", hash := .some "17050012275340327640" },
+      ],
+    }] } : Protocol.FrontendLoadSketchResult)
+  -- Verify both hashes are the same (they have the same goal)
+  checkTrue "sorry at pos 48" ((file.drop 48).startsWith "sorry")
+  checkTrue "sorry at pos 59" ((file.drop 59).startsWith "sorry")
+
+/-- Test that same sorry goals get the same hash no matter where they are in the file -/
+def test_same_hash_different_context : Test := do
+  let file := "theorem bar1 : 1 = 1 := rfl\ntheorem q1 (n : Nat) : n + 0 = n := by sorry\ntheorem bar2 : True := trivial\ntheorem q2 (n :   Nat) :   n + 0 = n := by sorry"
+  -- q1 and q2 have the same goal; their hashes should match
+  step "frontend.load_sketch"
+    ({ file } : Protocol.FrontendLoadSketch)
+    ({ units := .some #[
+      { code := "theorem bar1 : 1 = 1 := rfl\n" },
+      { code := "theorem q1 (n : Nat) : n + 0 = n := by sorry\n",
+        sorrys := #[{ sorryPos := 39, state := "n : Nat\n⊢ n + 0 = n", hash := .some "8706917968646577540" }] },
+      { code := "theorem bar2 : True := trivial\n" },
+      { code := "theorem q2 (n :   Nat) :   n + 0 = n := by sorry",
+        sorrys := #[{ sorryPos := 43, state := "n : Nat\n⊢ n + 0 = n", hash := .some "8706917968646577540" }] },
+    ] } : Protocol.FrontendLoadSketchResult)
+
+/-- Test that same conclusion but with an extra `have` hypothesis produces a different hash -/
+def test_different_hash_extra_have : Test := do
+  -- q1: `n : Nat ⊢ n + 0 = n`
+  -- q2: `n : Nat, h : 1 = 1 ⊢ n + 0 = n` (extra hypothesis from `have`)
+  let file := "theorem q1 (n : Nat) : n + 0 = n := by sorry\ntheorem q2 (n : Nat) : n + 0 = n := by have h : 1 = 1 := rfl; sorry"
+  step "frontend.load_sketch"
+    ({ file } : Protocol.FrontendLoadSketch)
+    ({ units := .some #[
+      { code := "theorem q1 (n : Nat) : n + 0 = n := by sorry\n",
+        sorrys := #[{ sorryPos := 39, state := "n : Nat\n⊢ n + 0 = n", hash := .some "8706917968646577540" }] },
+      { code := "theorem q2 (n : Nat) : n + 0 = n := by have h : 1 = 1 := rfl; sorry",
+        sorrys := #[{ sorryPos := 62, state := "n : Nat\nh : 1 = 1\n⊢ n + 0 = n", hash := .some "6845054299218473680" }] },
+    ] } : Protocol.FrontendLoadSketchResult)
 
 def runTestSuite (env : Lean.Environment) (steps : Test): IO LSpec.TestSeq := do
   let coreContext ← createCoreContext #[]
@@ -90,6 +136,9 @@ def suite (env : Lean.Environment) : List (String × IO LSpec.TestSeq) :=
     ("load_sketch sorry", test_sorry),
     ("load_sketch no sorry", test_no_sorry),
     ("load_sketch multiple sorrys", test_multiple_sorrys),
+    ("load_sketch same hash sorrys", test_same_hash_sorrys),
+    ("load_sketch same hash different context", test_same_hash_different_context),
+    ("load_sketch different hash extra have", test_different_hash_extra_have),
   ]
   tests.map (fun (name, test) => (name, runTestSuite env test))
 

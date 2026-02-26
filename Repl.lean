@@ -1,5 +1,6 @@
 import Std.Data.HashMap
 import Pantograph
+import Pantograph.DeepHash
 
 namespace Pantograph.Repl
 
@@ -306,17 +307,19 @@ def frontend_load_sketch (args: Protocol.FrontendLoadSketch): EMainM Protocol.Fr
       return { code, sorrys := #[] : Protocol.SketchUnit }
     let { state, srcBoundaries } ← liftMetaM do
       Frontend.sorrysToGoalState step.sorrys
-    let goalStrs ← liftMetaM do
+    let goalData ← liftMetaM do
       state.restoreMetaM
       state.goals.toArray.mapM λ goal => do
         let ppGoal ← Meta.ppGoal goal
-        pure $ toString ppGoal
+        let goalStr := toString ppGoal
+        let hashVal ← computeGoalHash goal
+        pure (goalStr, hashVal)
     let srcBoundaries := srcBoundaries.toArray.map (λ (b, _) => b.byteIdx)
-    let sorrys ← goalStrs.zip srcBoundaries |>.mapM λ (goalStr, sorryByte) => do
+    let sorrys ← goalData.zip srcBoundaries |>.mapM λ ((goalStr, hashVal), sorryByte) => do
       -- Convert byte offset to codepoint offset within the unit code
       let relByte := sorryByte - unitStart
       let sorryPos := (code.extract 0 ⟨relByte⟩).length
-      return { sorryPos, state := goalStr, hash := .none : Protocol.SketchSorry }
+      return { sorryPos, state := goalStr, hash := .some (toString hashVal.toNat) : Protocol.SketchSorry }
     return { code, sorrys : Protocol.SketchUnit }
   return { units := .some units.toArray }
 
