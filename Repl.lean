@@ -186,6 +186,32 @@ structure CompilationUnit where
   sorrys : List Frontend.InfoWithContext
   messages : Array SerialMessage
   newConstants : NameSet
+  -- Number of sorryAx occurrences in compiled constant values
+  sorryAxCount : Nat := 0
+
+/-- Count sorryAx occurrences in an expression. Each `sorryAx` application
+    counts as one, regardless of nesting depth in its arguments. -/
+private partial def countSorryAxIn (e : Expr) : Nat :=
+  if e.isSorry then 1
+  else match e with
+  | .app f a => countSorryAxIn f + countSorryAxIn a
+  | .lam _ t b _ => countSorryAxIn t + countSorryAxIn b
+  | .forallE _ t b _ => countSorryAxIn t + countSorryAxIn b
+  | .letE _ t v b _ => countSorryAxIn t + countSorryAxIn v + countSorryAxIn b
+  | .mdata _ e => countSorryAxIn e
+  | .proj _ _ e => countSorryAxIn e
+  | _ => 0
+
+/-- Count total sorryAx occurrences across all newly defined constants' types and values. -/
+private def countSorryAxInStep (step : Frontend.CompilationStep) : IO Nat := do
+  let newConstants ← Frontend.collectNewDefinedConstants step
+  let mut count := 0
+  for name in newConstants do
+    if let some ci := step.after.find? name then
+      count := count + countSorryAxIn ci.type
+      if let some v := ci.value? then
+        count := count + countSorryAxIn v
+  return count
 
 def frontend_process (args: Protocol.FrontendProcess): EMainM Protocol.FrontendProcessResult := do
   let options := (← getMainState).options
@@ -275,13 +301,15 @@ def frontend_load_sketch (args: Protocol.FrontendLoadSketch): EMainM Protocol.Fr
     let boundary := (step.src.startPos.byteIdx, step.src.stopPos.byteIdx)
     let sorrys ← Frontend.collectSorrys step
     let messages ← step.msgs.toArray.mapM (·.serialize)
+    let sorryAxCount ← countSorryAxInStep step
     return {
       env := step.before,
       boundary,
       invocations := [],
       sorrys,
       messages,
-      newConstants := .empty
+      newConstants := .empty,
+      sorryAxCount,
     }
   let cancelTk? ← match (← get).options.timeout with
     | 0 => pure .none
@@ -305,6 +333,18 @@ def frontend_load_sketch (args: Protocol.FrontendLoadSketch): EMainM Protocol.Fr
     let code := file.extract ⟨unitStart⟩ ⟨unitEnd⟩
     -- Skip sorry extraction if there are compilation errors (sorrys may be from error recovery)
     if hasErrors then
+      allUnits := allUnits.push { code }
+      continue
+    -- Check for sorryAx count mismatch (e.g. apply? silently introduces sorry)
+    -- Only when there are no compilation errors and the counts don't match
+    if step.sorrys.length != step.sorryAxCount then
+      -- If collectSorrys found fewer than the compiled sorryAx count,
+      -- something (like apply?) silently introduced sorry axioms
+      let preview := if code.length ≤ 60 then code.trim else (code.take 57).trim ++ "..."
+      allMessages := allMessages.push {
+        severity := "error",
+        data := s!"Sorry count mismatch in `{preview}`: collectSorrys found {step.sorrys.length} but compiled code has {step.sorryAxCount} sorryAx",
+      }
       allUnits := allUnits.push { code }
       continue
     if step.sorrys.isEmpty then

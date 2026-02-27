@@ -201,27 +201,65 @@ def test_multi_unit_errors : Test := do
     ({ file } : Protocol.FrontendLoadSketch)
     expected
 
-/-- Test: apply? on an unprovable goal (False) leaves a sorry behind.
-apply? generates many noisy suggestions (info messages) but can't actually prove False.
-Critically, the sorry it leaves behind is NOT detected by collectSorrys (sorrys array is empty). -/
-def test_apply_search : Test := do
-  let file := "theorem foo : False := by apply?"
+/-- Helper to run load_sketch and parse the result. -/
+def runLoadSketch (file : String) : MainM Protocol.FrontendLoadSketchResult := do
   let payload := Lean.toJson ({ file } : Protocol.FrontendLoadSketch)
   let result ← Repl.execute { cmd := "frontend.load_sketch", payload }
   match Lean.fromJson? result (α := Protocol.FrontendLoadSketchResult) with
-  | .error e => checkTrue s!"Failed to parse result: {e}" false
-  | .ok parsed =>
-    -- Units should match exactly: one unit with code and empty sorrys
-    checkEq "units" parsed.units #[{ code := file : Protocol.SketchUnit }]
-    -- Should contain the exact "declaration uses 'sorry'" warning
-    let sorryWarning : Protocol.DiagnosticMessage :=
-      { severity := "warning", data := "declaration uses 'sorry'", line := .some 1, column := .some 8 }
-    checkTrue "has 'declaration uses sorry' warning" (parsed.messages.contains sorryWarning)
-    -- After removing the sorry warning, all remaining should be "information"
-    let rest := parsed.messages.erase sorryWarning
-    checkTrue "has info suggestions" (0 < rest.size)
-    checkTrue "all remaining messages are information"
-      (rest.all fun m => m.severity == "information")
+  | .error e => throw $ IO.userError s!"Failed to parse load_sketch result: {e}"
+  | .ok parsed => return parsed
+
+/-- Test: apply? on an unprovable goal (False) is detected as a sorryAx mismatch.
+apply? introduces sorryAx that collectSorrys doesn't detect. load_sketch now catches this
+by comparing the number of sorryAx in compiled values against the number of detected sorrys. -/
+def test_apply_search : Test := do
+  let file := "theorem foo : False := by apply?"
+  let parsed ← runLoadSketch file
+  -- Units should match exactly: one unit with code and empty sorrys
+  checkEq "units" parsed.units #[{ code := file : Protocol.SketchUnit }]
+  -- Should contain the mismatch error
+  let mismatchError : Protocol.DiagnosticMessage :=
+    { severity := "error",
+      data := "Sorry count mismatch in `theorem foo : False := by apply?`:" ++
+        " collectSorrys found 0 but compiled code has 1 sorryAx" }
+  checkTrue "has mismatch error" (parsed.messages.contains mismatchError)
+  -- After removing the mismatch error, should have the sorry warning and info suggestions
+  let rest := parsed.messages.erase mismatchError
+  let sorryWarning : Protocol.DiagnosticMessage :=
+    { severity := "warning", data := "declaration uses 'sorry'", line := .some 1, column := .some 8 }
+  checkTrue "has 'declaration uses sorry' warning" (rest.contains sorryWarning)
+  let rest := rest.erase sorryWarning
+  checkTrue "has info suggestions" (0 < rest.size)
+  checkTrue "all remaining messages are information"
+    (rest.all fun m => m.severity == "information")
+
+/-- Test: mixing sorry with search tactics that silently introduce sorryAx.
+One goal uses sorry (detected), but two apply? on impossible goals
+each add an undetected sorryAx, causing a mismatch (1 detected vs 3 compiled). -/
+def test_mixed_sorry_search : Test := do
+  let file := "theorem foo (p : Prop) : p ∧ False ∧ False := ⟨by sorry, by apply?, by apply?⟩"
+  let parsed ← runLoadSketch file
+  -- Units should have empty sorrys (mismatch prevents extraction)
+  checkEq "units" parsed.units #[{ code := file : Protocol.SketchUnit }]
+  let mismatchError : Protocol.DiagnosticMessage :=
+    { severity := "error",
+      data := "Sorry count mismatch in " ++
+        "`theorem foo (p : Prop) : p ∧ False ∧ False := ⟨by sorry,...`:" ++
+        " collectSorrys found 1 but compiled code has 3 sorryAx" }
+  checkTrue "has mismatch error" (parsed.messages.contains mismatchError)
+
+/-- Test: exact? on an unprovable goal (False) produces an error, not a silent sorry.
+Unlike apply?, exact? fails loudly when it can't find a proof. -/
+def test_exact_search : Test := do
+  let file := "theorem foo : False := by exact?"
+  let parsed ← runLoadSketch file
+  checkEq "units" parsed.units #[{ code := file : Protocol.SketchUnit }]
+  let expectedError : Protocol.DiagnosticMessage :=
+    { severity := "error",
+      data := "`exact?` could not close the goal." ++
+        " Try `apply?` to see partial suggestions.",
+      line := .some 1, column := .some 26 }
+  checkEq "messages" parsed.messages #[expectedError]
 
 def runTestSuite (env : Lean.Environment) (steps : Test): IO LSpec.TestSeq := do
   let coreContext ← createCoreContext #[]
@@ -240,6 +278,8 @@ def suite (env : Lean.Environment) : List (String × IO LSpec.TestSeq) :=
     ("load_sketch compilation error not coupling", test_compilation_error_not_coupling),
     ("load_sketch multi unit errors", test_multi_unit_errors),
     ("load_sketch apply search", test_apply_search),
+    ("load_sketch mixed sorry search", test_mixed_sorry_search),
+    ("load_sketch exact search", test_exact_search),
   ]
   tests.map (fun (name, test) => (name, runTestSuite env test))
 
