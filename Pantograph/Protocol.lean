@@ -430,9 +430,9 @@ structure FrontendLoadSketch where
   file : String  -- Lean source code (imports already stripped)
   deriving Lean.FromJson
 
-structure SketchError where
-  data : String
+structure DiagnosticMessage where
   severity : String
+  data : String
   line : Option Nat := .none
   column : Option Nat := .none
   deriving Lean.ToJson, Lean.FromJson
@@ -449,8 +449,8 @@ structure SketchUnit where
   deriving Lean.ToJson, Lean.FromJson
 
 structure FrontendLoadSketchResult where
-  units : Option (Array SketchUnit) := .none
-  errors : Option (Array SketchError) := .none
+  units : Array SketchUnit
+  messages : Array DiagnosticMessage := #[]
   deriving Lean.ToJson, Lean.FromJson
 
 abbrev FallibleT := ExceptT InteractionError

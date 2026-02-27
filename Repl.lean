@@ -287,24 +287,30 @@ def frontend_load_sketch (args: Protocol.FrontendLoadSketch): EMainM Protocol.Fr
     | 0 => pure .none
     | timeout => .some <$> spawnCancelToken (timeout := .ofBitVec timeout)
   let (li, _) ← frontendM.run { cancelTk? } |>.run context |>.run state
-  -- Process all units, collecting both compilation errors and coupling errors
-  let processed ← li.mapM λ step => do
-    -- Collect compilation errors from this unit's messages
-    let compilationErrors := (step.messages.filter (·.severity == .error)).map λ msg => ({
+  -- Process all units, collecting messages at top level
+  let mut allMessages : Array Protocol.DiagnosticMessage := #[]
+  let mut allUnits : Array Protocol.SketchUnit := #[]
+  for step in li do
+    -- Collect all messages from this unit
+    let unitMessages := step.messages.map λ msg => ({
       data := msg.data,
-      severity := "error",
+      severity := toString msg.severity,
       line := .some msg.pos.line,
       column := .some msg.pos.column,
-    } : Protocol.SketchError)
+    } : Protocol.DiagnosticMessage)
+    allMessages := allMessages ++ unitMessages
+    let hasErrors := step.messages.any (·.severity == .error)
     let unitStart := step.boundary.1
     let unitEnd := step.boundary.2
     let code := file.extract ⟨unitStart⟩ ⟨unitEnd⟩
     -- Skip sorry extraction if there are compilation errors (sorrys may be from error recovery)
-    if !compilationErrors.isEmpty then
-      return (compilationErrors, Option.none (α := Protocol.SketchUnit))
+    if hasErrors then
+      allUnits := allUnits.push { code }
+      continue
     if step.sorrys.isEmpty then
-      return (#[], .some { code, sorrys := #[] : Protocol.SketchUnit })
-    -- Try to extract sorry goals; coupling errors become per-unit compilation errors
+      allUnits := allUnits.push { code }
+      continue
+    -- Try to extract sorry goals; coupling errors become top-level messages
     try
       let unit ← withEnv step.env do
         let { state, srcBoundaries } ← liftMetaM do
@@ -322,18 +328,16 @@ def frontend_load_sketch (args: Protocol.FrontendLoadSketch): EMainM Protocol.Fr
           let sorryPos := (code.extract 0 ⟨relByte⟩).length
           return { sorryPos, state := goalStr, hash := .some (toString hashVal.toNat) : Protocol.SketchSorry }
         pure { code, sorrys : Protocol.SketchUnit }
-      return (#[], .some unit)
+      allUnits := allUnits.push unit
     catch _ =>
-      let couplingError : Protocol.SketchError := {
-        data := "The type signature of this unit contains sorry, preventing goal extraction for inner sorry goals",
+      -- Include a truncated preview of the unit's code in the error message
+      let preview := if code.length ≤ 60 then code.trim else (code.take 57).trim ++ "..."
+      allMessages := allMessages.push {
         severity := "error",
+        data := s!"Coupling error in `{preview}`: the type signature contains sorry, preventing goal extraction",
       }
-      return (#[couplingError], Option.none)
-  let allErrors := processed.foldl (init := #[]) λ acc (errors, _) => acc ++ errors
-  if !allErrors.isEmpty then
-    return { errors := .some allErrors }
-  let allUnits := processed.filterMap Prod.snd
-  return { units := .some allUnits.toArray }
+      allUnits := allUnits.push { code }
+  return { units := allUnits, messages := allMessages }
 
 end Frontend
 
