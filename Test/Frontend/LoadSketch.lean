@@ -211,16 +211,17 @@ def test_apply_search : Test := do
   match Lean.fromJson? result (α := Protocol.FrontendLoadSketchResult) with
   | .error e => checkTrue s!"Failed to parse result: {e}" false
   | .ok parsed =>
-    -- sorrys should be empty — apply? leaves an undetectable sorry
-    checkTrue "has exactly one unit" (parsed.units.size == 1)
-    if h : 0 < parsed.units.size then
-      checkTrue "sorrys is empty (apply? leaves undetectable sorry)" (parsed.units[0].sorrys.size == 0)
-    -- Should have a "declaration uses 'sorry'" warning
-    let hasSorryWarning := parsed.messages.any fun m => m.severity == "warning" && m.data == "declaration uses 'sorry'"
-    checkTrue "has 'declaration uses sorry' warning" hasSorryWarning
-    -- apply? produces info messages with suggestions
-    let infoCount := parsed.messages.filter (fun m => m.severity == "information") |>.size
-    checkTrue "apply? produced info suggestions" (0 < infoCount)
+    -- Units should match exactly: one unit with code and empty sorrys
+    checkEq "units" parsed.units #[{ code := file : Protocol.SketchUnit }]
+    -- Should contain the exact "declaration uses 'sorry'" warning
+    let sorryWarning : Protocol.DiagnosticMessage :=
+      { severity := "warning", data := "declaration uses 'sorry'", line := .some 1, column := .some 8 }
+    checkTrue "has 'declaration uses sorry' warning" (parsed.messages.contains sorryWarning)
+    -- After removing the sorry warning, all remaining should be "information"
+    let rest := parsed.messages.erase sorryWarning
+    checkTrue "has info suggestions" (0 < rest.size)
+    checkTrue "all remaining messages are information"
+      (rest.all fun m => m.severity == "information")
 
 def runTestSuite (env : Lean.Environment) (steps : Test): IO LSpec.TestSeq := do
   let coreContext ← createCoreContext #[]

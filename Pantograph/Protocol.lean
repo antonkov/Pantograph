@@ -435,18 +435,18 @@ structure DiagnosticMessage where
   data : String
   line : Option Nat := .none
   column : Option Nat := .none
-  deriving Lean.ToJson, Lean.FromJson
+  deriving DecidableEq, Repr, Lean.ToJson, Lean.FromJson
 
 structure SketchSorry where
   sorryPos : Nat          -- UTF-8 codepoint offset within unit code
   state : String          -- Pretty-printed goal state
-  hash : Option String := .none  -- SHA256 hex string, null on failure
-  deriving Lean.ToJson, Lean.FromJson
+  hash : Option String := .none  -- Hash string, null on failure
+  deriving DecidableEq, Repr, Lean.ToJson, Lean.FromJson
 
 structure SketchUnit where
   code : String
   sorrys : Array SketchSorry := #[]
-  deriving Lean.ToJson, Lean.FromJson
+  deriving DecidableEq, Repr, Lean.ToJson, Lean.FromJson
 
 structure FrontendLoadSketchResult where
   units : Array SketchUnit
