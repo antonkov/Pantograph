@@ -149,6 +149,34 @@ def test_compilation_error_not_coupling : Test := do
       },
     ] } : Protocol.FrontendLoadSketchResult)
 
+/-- Test with two units: one with compilation error and one with actual coupling.
+`frontend.process` returns only a coupling error for the whole file, while
+`load_sketch` reports both issues as per-unit compilation errors. -/
+def test_multi_unit_errors : Test := do
+  -- Unit 1: real compilation error; Unit 2: actual coupling (sorry in type)
+  let file := "theorem foo : Nat.nonExistentFunc 0 = 0 := by sorry\ntheorem bar : (by sorry : Nat) = 0 := by sorry"
+  -- frontend.process with sorrys: true gives a single coupling error for the whole file
+  step "frontend.process"
+    (Lean.Json.mkObj [("file", file), ("sorrys", true),
+      ("readHeader", false), ("inheritEnv", false), ("newConstants", false),
+      ("typeErrorsAsGoals", false)])
+    (Lean.Json.mkObj [("error", "exception"), ("desc", "Coupling is not allowed in drafting")])
+  -- load_sketch reports the real compilation error for unit 1 and a coupling error for unit 2
+  step "frontend.load_sketch"
+    ({ file } : Protocol.FrontendLoadSketch)
+    ({ errors := .some #[
+      {
+        data := "unknown constant 'Nat.nonExistentFunc'",
+        severity := "error",
+        line := .some 1,
+        column := .some 14,
+      },
+      {
+        data := "The type signature of this unit contains sorry, preventing goal extraction for inner sorry goals",
+        severity := "error",
+      },
+    ] } : Protocol.FrontendLoadSketchResult)
+
 def runTestSuite (env : Lean.Environment) (steps : Test): IO LSpec.TestSeq := do
   let coreContext ← createCoreContext #[]
   let mainM : MainM LSpec.TestSeq := runTest steps
@@ -164,6 +192,7 @@ def suite (env : Lean.Environment) : List (String × IO LSpec.TestSeq) :=
     ("load_sketch same hash different context", test_same_hash_different_context),
     ("load_sketch different hash extra have", test_different_hash_extra_have),
     ("load_sketch compilation error not coupling", test_compilation_error_not_coupling),
+    ("load_sketch multi unit errors", test_multi_unit_errors),
   ]
   tests.map (fun (name, test) => (name, runTestSuite env test))
 

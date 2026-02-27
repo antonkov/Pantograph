@@ -287,41 +287,53 @@ def frontend_load_sketch (args: Protocol.FrontendLoadSketch): EMainM Protocol.Fr
     | 0 => pure .none
     | timeout => .some <$> spawnCancelToken (timeout := .ofBitVec timeout)
   let (li, _) ← frontendM.run { cancelTk? } |>.run context |>.run state
-  -- Check for any error-severity messages across all units
-  let allErrors := li.foldl (init := #[]) λ acc unit =>
-    acc ++ unit.messages.filter (·.severity == .error)
-  if !allErrors.isEmpty then
-    let errors := allErrors.map λ msg => ({
+  -- Process all units, collecting both compilation errors and coupling errors
+  let processed ← li.mapM λ step => do
+    -- Collect compilation errors from this unit's messages
+    let compilationErrors := (step.messages.filter (·.severity == .error)).map λ msg => ({
       data := msg.data,
       severity := "error",
       line := .some msg.pos.line,
       column := .some msg.pos.column,
     } : Protocol.SketchError)
-    return { errors := .some errors }
-  -- Success path: extract sorry information from each unit
-  let units ← li.mapM λ step => withEnv step.env do
     let unitStart := step.boundary.1
     let unitEnd := step.boundary.2
     let code := file.extract ⟨unitStart⟩ ⟨unitEnd⟩
+    -- Skip sorry extraction if there are compilation errors (sorrys may be from error recovery)
+    if !compilationErrors.isEmpty then
+      return (compilationErrors, Option.none (α := Protocol.SketchUnit))
     if step.sorrys.isEmpty then
-      return { code, sorrys := #[] : Protocol.SketchUnit }
-    let { state, srcBoundaries } ← liftMetaM do
-      Frontend.sorrysToGoalState step.sorrys
-    let goalData ← liftMetaM do
-      state.restoreMetaM
-      state.goals.toArray.mapM λ goal => do
-        let ppGoal ← Meta.ppGoal goal
-        let goalStr := toString ppGoal
-        let hashVal ← computeGoalHash goal
-        pure (goalStr, hashVal)
-    let srcBoundaries := srcBoundaries.toArray.map (λ (b, _) => b.byteIdx)
-    let sorrys ← goalData.zip srcBoundaries |>.mapM λ ((goalStr, hashVal), sorryByte) => do
-      -- Convert byte offset to codepoint offset within the unit code
-      let relByte := sorryByte - unitStart
-      let sorryPos := (code.extract 0 ⟨relByte⟩).length
-      return { sorryPos, state := goalStr, hash := .some (toString hashVal.toNat) : Protocol.SketchSorry }
-    return { code, sorrys : Protocol.SketchUnit }
-  return { units := .some units.toArray }
+      return (#[], .some { code, sorrys := #[] : Protocol.SketchUnit })
+    -- Try to extract sorry goals; coupling errors become per-unit compilation errors
+    try
+      let unit ← withEnv step.env do
+        let { state, srcBoundaries } ← liftMetaM do
+          Frontend.sorrysToGoalState step.sorrys
+        let goalData ← liftMetaM do
+          state.restoreMetaM
+          state.goals.toArray.mapM λ goal => do
+            let ppGoal ← Meta.ppGoal goal
+            let goalStr := toString ppGoal
+            let hashVal ← computeGoalHash goal
+            pure (goalStr, hashVal)
+        let srcBoundaries := srcBoundaries.toArray.map (λ (b, _) => b.byteIdx)
+        let sorrys ← goalData.zip srcBoundaries |>.mapM λ ((goalStr, hashVal), sorryByte) => do
+          let relByte := sorryByte - unitStart
+          let sorryPos := (code.extract 0 ⟨relByte⟩).length
+          return { sorryPos, state := goalStr, hash := .some (toString hashVal.toNat) : Protocol.SketchSorry }
+        pure { code, sorrys : Protocol.SketchUnit }
+      return (#[], .some unit)
+    catch _ =>
+      let couplingError : Protocol.SketchError := {
+        data := "The type signature of this unit contains sorry, preventing goal extraction for inner sorry goals",
+        severity := "error",
+      }
+      return (#[couplingError], Option.none)
+  let allErrors := processed.foldl (init := #[]) λ acc (errors, _) => acc ++ errors
+  if !allErrors.isEmpty then
+    return { errors := .some allErrors }
+  let allUnits := processed.filterMap Prod.snd
+  return { units := .some allUnits.toArray }
 
 end Frontend
 
